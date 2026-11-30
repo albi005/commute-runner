@@ -1,0 +1,529 @@
+﻿@page "/"
+@rendermode InteractiveServer
+@implements IDisposable
+@using CommuteApp.Models
+@using CommuteApp.Services
+@inject EmmaTransitClient TransitClient
+@inject IJSRuntime JS
+
+<PageTitle>Commute Runner · Schönherz ⇄ Alpha-Vet</PageTitle>
+
+@{
+    var (fromPlace, toPlace) = CommuteLocations.GetEndpoints(_direction);
+    var displayed = GetSortedRoutes();
+    var hero = _isLiveMode
+        ? displayed.FirstOrDefault(x => x.Pace.Urgency != PaceUrgency.Missed)
+        : null;
+}
+
+<!-- Direction Header -->
+<div class="direction-bar">
+    <div class="endpoints">
+        <div class="endpoint-row">
+            <span class="dot dot-from"></span>
+            <span class="endpoint-name">@(_gpsActive && _liveGps is not null ? "My GPS Location" : fromPlace.ShortName)</span>
+            <span class="endpoint-city">@(_gpsActive && _liveGps is not null ? $"±{Math.Round(_liveGps.AccuracyMeters ?? 0)}m" : fromPlace.City)</span>
+        </div>
+        <div class="endpoint-row">
+            <span class="dot dot-to"></span>
+            <span class="endpoint-name">@toPlace.ShortName</span>
+            <span class="endpoint-city">@toPlace.City</span>
+        </div>
+    </div>
+    <button class="swap-btn" @onclick="SwapDirectionAsync" title="Swap direction" aria-label="Swap direction">
+        ⇅
+    </button>
+</div>
+
+<!-- Controls Strip -->
+<div class="controls-strip">
+    <button class="pill-btn @(_isLiveMode ? "live-active" : "")" @onclick="EnableLiveModeAsync">
+        <span class="live-dot"></span> LIVE
+    </button>
+    <button class="pill-btn @(!_isLiveMode ? "active" : "")" @onclick="OpenTimePlanner">
+        🕒 Plan Time
+    </button>
+    @if (_isLiveMode)
+    {
+        <button class="pill-btn @(_gpsActive ? "gps-active" : "")" @onclick="ToggleGpsAsync">
+            📍 @(_gpsActive ? "GPS On" : "Use GPS")
+        </button>
+    }
+    <span class="spacer"></span>
+    <button class="pill-btn" @onclick="() => FetchRoutesAsync()" disabled="@_isLoading">
+        @(_isLoading ? "…" : "↻ Refresh")
+    </button>
+</div>
+
+<!-- Optional Future Time Planner -->
+@if (!_isLiveMode)
+{
+    <div class="time-panel">
+        <select class="time-input" @bind="_arriveBy">
+            <option value="false">Depart at</option>
+            <option value="true">Arrive by</option>
+        </select>
+        <input type="date" class="time-input" value="@_planDate" @onchange="OnDateChanged" />
+        <input type="time" class="time-input" value="@_planTime" @onchange="OnTimeChanged" />
+        <button class="go-btn" @onclick="() => FetchRoutesAsync()" disabled="@_isLoading">Search</button>
+    </div>
+}
+
+@if (!string.IsNullOrEmpty(_gpsError))
+{
+    <div class="error-box">GPS: @_gpsError</div>
+}
+
+@if (!string.IsNullOrEmpty(_errorMessage))
+{
+    <div class="error-box">@_errorMessage</div>
+}
+
+<!-- Hero Run-O-Meter (Live Mode) -->
+@if (hero is not null)
+{
+    var firstTransit = hero.Itinerary.FirstTransitLeg;
+    var mainLeg = hero.Itinerary.MainIntercityLeg;
+    var gaugePct = Math.Clamp(hero.Pace.RequiredSpeedKmh / 14.5 * 100.0, 2, 98);
+
+    <div class="hero-card urgency-@hero.Pace.Urgency.ToString().ToLowerInvariant()">
+        <div class="hero-top">
+            <div>
+                <div class="hero-kicker">Best Catchable Now · Arrives @hero.Itinerary.EndTime.ToString("HH:mm")</div>
+                <div class="hero-headline tabular">@hero.Pace.Headline</div>
+            </div>
+            <div class="hero-countdown">
+                <div class="countdown-big tabular">@PaceCalculator.FormatCountdown(hero.Pace.TimeUntilFirstDeparture)</div>
+                <div class="countdown-label">to @(firstTransit?.DisplayLine ?? "departure")</div>
+            </div>
+        </div>
+
+        <div class="hero-sub">@hero.Pace.Subtext</div>
+
+        <div class="speed-gauge">
+            <div class="gauge-track">
+                <div class="gauge-marker" style="left: @gaugePct.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)%"></div>
+            </div>
+            <div class="gauge-labels">
+                <span>Chill</span>
+                <span>Walk 5</span>
+                <span>Fast 7</span>
+                <span>Jog 10</span>
+                <span>Sprint 14+</span>
+            </div>
+        </div>
+
+        <div class="hero-meta-row">
+            @if (firstTransit is not null)
+            {
+                <span class="line-badge" style="background:@firstTransit.BadgeBgColor;color:@firstTransit.BadgeTextColor">
+                    @ModeIcon(firstTransit.Mode) @firstTransit.DisplayLine
+                </span>
+                @if (!string.IsNullOrEmpty(firstTransit.FromPlatform))
+                {
+                    <span class="platform-chip">Track @firstTransit.FromPlatform</span>
+                }
+            }
+            @if (mainLeg is not null && mainLeg != firstTransit)
+            {
+                <span class="ribbon-sep">→</span>
+                <span class="line-badge" style="background:@mainLeg.BadgeBgColor;color:@mainLeg.BadgeTextColor">
+                    @ModeIcon(mainLeg.Mode) @mainLeg.DisplayLine @mainLeg.StartTime.ToString("HH:mm")
+                </span>
+                @if (!string.IsNullOrEmpty(mainLeg.FromPlatform))
+                {
+                    <span class="platform-chip">Track @mainLeg.FromPlatform</span>
+                }
+            }
+            @if (hero.Pace.DelayBonusNote is not null)
+            {
+                <span class="meta-tag delay">@hero.Pace.DelayBonusNote</span>
+            }
+            @if (hero.Pace.TightTransferWarning is not null)
+            {
+                <span class="meta-tag warn">⚠ @hero.Pace.TightTransferWarning</span>
+            }
+        </div>
+    </div>
+}
+
+<!-- Sort / Filter Chips -->
+<div class="sort-bar">
+    <button class="sort-chip @(_sortMode == RouteSortMode.Catchable ? "active" : "")"
+            @onclick="() => _sortMode = RouteSortMode.Catchable">Best (Catchable)</button>
+    <button class="sort-chip @(_sortMode == RouteSortMode.Fastest ? "active" : "")"
+            @onclick="() => _sortMode = RouteSortMode.Fastest">Fastest</button>
+    <button class="sort-chip @(_sortMode == RouteSortMode.LeastWalk ? "active" : "")"
+            @onclick="() => _sortMode = RouteSortMode.LeastWalk">Least Walk</button>
+    <button class="sort-chip @(_sortMode == RouteSortMode.TrainOnly ? "active" : "")"
+            @onclick="() => _sortMode = RouteSortMode.TrainOnly">Train Only</button>
+</div>
+
+<!-- Route Cards -->
+@if (_isLoading && _itineraries.Count == 0)
+{
+    <div class="loading-box">Fetching live BKK + MÁV routes…</div>
+}
+else if (displayed.Count == 0)
+{
+    <div class="loading-box">No routes found for this filter. Try switching sort or refreshing.</div>
+}
+else
+{
+    <div class="route-list">
+        @foreach (var item in displayed)
+        {
+            var it = item.Itinerary;
+            var pace = item.Pace;
+            var expanded = _expandedId == it.Id;
+
+            <div class="route-card @(pace.Urgency == PaceUrgency.Missed ? "is-missed" : "") @(expanded ? "is-expanded" : "")"
+                 @onclick="() => ToggleExpand(it.Id)">
+                <div class="route-header">
+                    <div class="route-times tabular">
+                        @it.StartTime.ToString("HH:mm")<span class="route-arrow">→</span>@it.EndTime.ToString("HH:mm")
+                    </div>
+                    <div class="route-duration tabular">
+                        @it.DurationMinutes min
+                    </div>
+                </div>
+
+                <div class="route-subrow">
+                    <span class="pace-pill pace-@pace.Urgency.ToString().ToLowerInvariant() tabular">
+                        @pace.Headline
+                    </span>
+
+                    @if (it.HasLiveData)
+                    {
+                        var maxDelay = it.Legs.Where(l => !l.IsWalk && l.IsRealTime).Select(l => l.DepartureDelayMinutes).DefaultIfEmpty(0).Max();
+                        if (maxDelay > 0)
+                        {
+                            <span class="meta-tag delay">LIVE +@(maxDelay)m</span>
+                        }
+                        else
+                        {
+                            <span class="meta-tag live">LIVE</span>
+                        }
+                    }
+                    else
+                    {
+                        <span class="meta-tag">Sched</span>
+                    }
+
+                    <span class="meta-tag">🚶 @PaceCalculator.FormatMeters(it.WalkDistanceMeters)</span>
+                    <span class="meta-tag">@(it.TransferCount == 0 ? "Direct" : $"{it.TransferCount} xfer")</span>
+                </div>
+
+                <!-- Compact Leg Ribbon -->
+                <div class="leg-ribbon">
+                    @for (int i = 0; i < it.Legs.Count; i++)
+                    {
+                        var leg = it.Legs[i];
+                        if (i > 0)
+                        {
+                            <span class="ribbon-sep">›</span>
+                        }
+                        if (leg.IsWalk)
+                        {
+                            <span class="walk-chip">🚶 @PaceCalculator.FormatMeters(leg.DistanceMeters)</span>
+                        }
+                        else
+                        {
+                            <span class="line-badge" style="background:@leg.BadgeBgColor;color:@leg.BadgeTextColor">
+                                @ModeIcon(leg.Mode) @leg.DisplayLine
+                            </span>
+                        }
+                    }
+                </div>
+
+                @if (pace.TightTransferWarning is not null && !expanded)
+                {
+                    <div class="route-subrow">
+                        <span class="meta-tag warn">⚠ @pace.TightTransferWarning</span>
+                    </div>
+                }
+
+                <!-- Expanded Step-by-Step Timeline -->
+                @if (expanded)
+                {
+                    <div class="timeline" @onclick:stopPropagation="true">
+                        @foreach (var leg in it.Legs)
+                        {
+                            <div class="leg-detail">
+                                <div class="leg-time-col tabular">
+                                    <div>@leg.StartTime.ToString("HH:mm")</div>
+                                    <div class="leg-time-end">@leg.EndTime.ToString("HH:mm")</div>
+                                </div>
+                                <div class="leg-body @(leg.IsWalk ? "is-walk" : "")"
+                                     style="@(!leg.IsWalk ? $"border-left-color:{leg.BadgeBgColor}" : "")">
+                                    <div class="leg-title-row">
+                                        @if (leg.IsWalk)
+                                        {
+                                            <span class="walk-chip">🚶 Walk @PaceCalculator.FormatMeters(leg.DistanceMeters) · @Math.Max(1, (int)Math.Round(leg.DurationSeconds / 60.0)) min</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="line-badge" style="background:@leg.BadgeBgColor;color:@leg.BadgeTextColor">
+                                                @ModeIcon(leg.Mode) @leg.DisplayLine
+                                            </span>
+                                            @if (!string.IsNullOrEmpty(leg.FromPlatform))
+                                            {
+                                                <span class="platform-chip">Track @leg.FromPlatform</span>
+                                            }
+                                            @if (leg.IsRealTime)
+                                            {
+                                                if (leg.DepartureDelayMinutes > 0)
+                                                {
+                                                    <span class="meta-tag delay">LIVE +@(leg.DepartureDelayMinutes)m</span>
+                                                }
+                                                else if (leg.DepartureDelayMinutes < 0)
+                                                {
+                                                    <span class="meta-tag live">LIVE @(leg.DepartureDelayMinutes)m early</span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="meta-tag live">LIVE On time</span>
+                                                }
+                                            }
+                                        }
+                                    </div>
+                                    <div class="leg-stops">
+                                        <strong>@leg.FromName</strong> → <strong>@leg.ToName</strong>
+                                        @if (!leg.IsWalk && !string.IsNullOrEmpty(leg.Headsign))
+                                        {
+                                            <span style="color:var(--muted)"> · toward @leg.Headsign</span>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+
+<!-- Footer Status -->
+<div class="status-bar tabular">
+    <span>Budapest time: @_now.ToString("HH:mm:ss")</span>
+    <span>
+        @if (_lastUpdated.HasValue)
+        {
+            @:Updated @_lastUpdated.Value.ToString("HH:mm:ss") @(_isLiveMode ? "· auto 25s" : "")
+        }
+    </span>
+</div>
+
+@code {
+    private CommuteDirection _direction = CommuteDirection.ToSzekesfehervar;
+    private RouteSortMode _sortMode = RouteSortMode.Catchable;
+    private bool _isLiveMode = true;
+    private bool _arriveBy = false;
+    private string _planDate = EmmaTransitClient.NowBudapest().ToString("yyyy-MM-dd");
+    private string _planTime = EmmaTransitClient.NowBudapest().ToString("HH:mm");
+
+    private bool _isLoading;
+    private string? _errorMessage;
+    private string? _expandedId;
+    private DateTimeOffset _now = EmmaTransitClient.NowBudapest();
+    private DateTimeOffset? _lastUpdated;
+    private IReadOnlyList<RouteItinerary> _itineraries = [];
+
+    private bool _gpsActive;
+    private GeoPoint? _liveGps;
+    private string? _gpsError;
+    private DotNetObjectReference<Home>? _dotNetRef;
+
+    private System.Threading.Timer? _tickTimer;
+    private int _tickCount;
+    private bool _disposed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await FetchRoutesAsync();
+
+        _tickTimer = new System.Threading.Timer(async _ =>
+        {
+            if (_disposed) return;
+            _now = EmmaTransitClient.NowBudapest();
+            _tickCount++;
+
+            // Auto-refresh live data every 25 seconds in Live mode
+            if (_isLiveMode && _tickCount % 25 == 0 && !_isLoading)
+            {
+                await InvokeAsync(async () =>
+                {
+                    await FetchRoutesAsync(silent: true);
+                    StateHasChanged();
+                });
+            }
+            else
+            {
+                await InvokeAsync(StateHasChanged);
+            }
+        }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    private async Task FetchRoutesAsync(bool silent = false)
+    {
+        if (!silent) _isLoading = true;
+        _errorMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var (fromPlace, toPlace) = CommuteLocations.GetEndpoints(_direction);
+            var fromLat = (_isLiveMode && _gpsActive && _liveGps is not null) ? _liveGps.Lat : fromPlace.Lat;
+            var fromLon = (_isLiveMode && _gpsActive && _liveGps is not null) ? _liveGps.Lon : fromPlace.Lon;
+
+            DateTime? planDt = null;
+            if (!_isLiveMode && DateTime.TryParse($"{_planDate} {_planTime}", out var parsed))
+            {
+                planDt = parsed;
+            }
+
+            _itineraries = await TransitClient.PlanAsync(
+                fromLat, fromLon,
+                toPlace.Lat, toPlace.Lon,
+                localDateTime: planDt,
+                arriveBy: !_isLiveMode && _arriveBy,
+                numItineraries: 8);
+
+            _now = EmmaTransitClient.NowBudapest();
+            _lastUpdated = _now;
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Could not load live transit data: {ex.Message}";
+        }
+        finally
+        {
+            _isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task SwapDirectionAsync()
+    {
+        _direction = _direction == CommuteDirection.ToSzekesfehervar
+            ? CommuteDirection.ToBudapest
+            : CommuteDirection.ToSzekesfehervar;
+        _expandedId = null;
+        await FetchRoutesAsync();
+    }
+
+    private async Task EnableLiveModeAsync()
+    {
+        _isLiveMode = true;
+        await FetchRoutesAsync();
+    }
+
+    private void OpenTimePlanner()
+    {
+        _isLiveMode = false;
+        _planDate = _now.ToString("yyyy-MM-dd");
+        _planTime = _now.ToString("HH:mm");
+    }
+
+    private void OnDateChanged(ChangeEventArgs e) => _planDate = e.Value?.ToString() ?? _planDate;
+    private void OnTimeChanged(ChangeEventArgs e) => _planTime = e.Value?.ToString() ?? _planTime;
+
+    private async Task ToggleGpsAsync()
+    {
+        _gpsError = null;
+        if (_gpsActive)
+        {
+            _gpsActive = false;
+            _liveGps = null;
+            await JS.InvokeVoidAsync("commuteGeo.stop");
+            await FetchRoutesAsync();
+        }
+        else
+        {
+            _gpsActive = true;
+            _dotNetRef ??= DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("commuteGeo.start", _dotNetRef);
+        }
+    }
+
+    [JSInvokable]
+    public async Task OnGeoPosition(double lat, double lon, double accuracy)
+    {
+        var firstFix = _liveGps is null;
+        _liveGps = new GeoPoint(lat, lon, accuracy);
+        _gpsError = null;
+        if (firstFix)
+        {
+            await FetchRoutesAsync();
+        }
+        else
+        {
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    [JSInvokable]
+    public void OnGeoError(string message)
+    {
+        _gpsError = message;
+        _gpsActive = false;
+        _liveGps = null;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void ToggleExpand(string id) =>
+        _expandedId = _expandedId == id ? null : id;
+
+    private List<RouteOption> GetSortedRoutes()
+    {
+        var evaluated = _itineraries
+            .Select(it => new RouteOption(it, PaceCalculator.Evaluate(it, _now, _isLiveMode, _gpsActive ? _liveGps : null)))
+            .ToList();
+
+        if (_sortMode == RouteSortMode.TrainOnly)
+        {
+            evaluated = evaluated.Where(x => x.Itinerary.UsesTrain).ToList();
+        }
+
+        return _sortMode switch
+        {
+            RouteSortMode.Fastest => evaluated
+                .OrderBy(x => x.Pace.Urgency == PaceUrgency.Missed ? 1 : 0)
+                .ThenBy(x => x.Itinerary.DurationSeconds)
+                .ThenBy(x => x.Itinerary.EndTime)
+                .ToList(),
+
+            RouteSortMode.LeastWalk => evaluated
+                .OrderBy(x => x.Pace.Urgency == PaceUrgency.Missed ? 1 : 0)
+                .ThenBy(x => x.Itinerary.WalkDistanceMeters)
+                .ThenBy(x => x.Itinerary.EndTime)
+                .ToList(),
+
+            _ => evaluated
+                .OrderBy(x => x.Pace.Urgency == PaceUrgency.Missed ? 1 : 0)
+                .ThenBy(x => x.Itinerary.EndTime)
+                .ThenBy(x => x.Itinerary.WalkDistanceMeters)
+                .ToList()
+        };
+    }
+
+    private static string ModeIcon(string mode) => mode.ToUpperInvariant() switch
+    {
+        "RAIL" => "🚆",
+        "SUBWAY" => "🚇",
+        "TRAM" => "🚋",
+        "BUS" => "🚌",
+        "COACH" => "🚍",
+        _ => "🚶"
+    };
+
+    private sealed record RouteOption(RouteItinerary Itinerary, PaceAssessment Pace);
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _tickTimer?.Dispose();
+        _dotNetRef?.Dispose();
+    }
+}
