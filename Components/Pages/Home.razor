@@ -59,13 +59,13 @@
 @if (!_isLiveMode)
 {
     <div class="time-panel">
-        <select class="time-input" @bind="_arriveBy">
-            <option value="false">Depart at</option>
-            <option value="true">Arrive by</option>
-        </select>
-        <input type="date" class="time-input" value="@_planDate" @onchange="OnDateChanged" />
-        <input type="time" class="time-input" value="@_planTime" @onchange="OnTimeChanged" />
-        <button class="go-btn" @onclick="() => FetchRoutesAsync()" disabled="@_isLoading">Search</button>
+        <div class="seg-toggle">
+            <button type="button" class="seg-btn @(!_arriveBy ? "active" : "")" @onclick="() => SetArriveByAsync(false)">Depart</button>
+            <button type="button" class="seg-btn @(_arriveBy ? "active" : "")" @onclick="() => SetArriveByAsync(true)">Arrive</button>
+        </div>
+        <input type="date" class="time-input" @bind="_planDate" @bind:after="() => FetchRoutesAsync()" />
+        <input type="time" class="time-input" @bind="_planTime" @bind:after="() => FetchRoutesAsync()" />
+        <button type="button" class="go-btn" @onclick="() => FetchRoutesAsync()" disabled="@_isLoading">Search</button>
     </div>
 }
 
@@ -181,6 +181,10 @@ else
                  @onclick="() => ToggleExpand(it.Id)">
                 <div class="route-header">
                     <div class="route-times tabular">
+                        @if (it.StartTime.Date != _now.Date)
+                        {
+                            <span class="route-date">@it.StartTime.ToString("ddd, MMM d")</span>
+                        }
                         @it.StartTime.ToString("HH:mm")<span class="route-arrow">→</span>@it.EndTime.ToString("HH:mm")
                     </div>
                     <div class="route-duration tabular">
@@ -320,8 +324,8 @@ else
     private RouteSortMode _sortMode = RouteSortMode.Catchable;
     private bool _isLiveMode = true;
     private bool _arriveBy = false;
-    private string _planDate = EmmaTransitClient.NowBudapest().ToString("yyyy-MM-dd");
-    private string _planTime = EmmaTransitClient.NowBudapest().ToString("HH:mm");
+    private DateOnly _planDate = DateOnly.FromDateTime(EmmaTransitClient.NowBudapest().DateTime);
+    private TimeOnly _planTime = TimeOnly.FromDateTime(EmmaTransitClient.NowBudapest().DateTime);
 
     private bool _isLoading;
     private string? _errorMessage;
@@ -345,12 +349,12 @@ else
 
         _tickTimer = new System.Threading.Timer(async _ =>
         {
-            if (_disposed) return;
+            if (_disposed || !_isLiveMode) return;
             _now = EmmaTransitClient.NowBudapest();
             _tickCount++;
 
             // Auto-refresh live data every 25 seconds in Live mode
-            if (_isLiveMode && _tickCount % 25 == 0 && !_isLoading)
+            if (_tickCount % 25 == 0 && !_isLoading)
             {
                 await InvokeAsync(async () =>
                 {
@@ -377,11 +381,7 @@ else
             var fromLat = (_isLiveMode && _gpsActive && _liveGps is not null) ? _liveGps.Lat : fromPlace.Lat;
             var fromLon = (_isLiveMode && _gpsActive && _liveGps is not null) ? _liveGps.Lon : fromPlace.Lon;
 
-            DateTime? planDt = null;
-            if (!_isLiveMode && DateTime.TryParse($"{_planDate} {_planTime}", out var parsed))
-            {
-                planDt = parsed;
-            }
+            DateTime? planDt = !_isLiveMode ? _planDate.ToDateTime(_planTime) : null;
 
             _itineraries = await TransitClient.PlanAsync(
                 fromLat, fromLon,
@@ -421,13 +421,18 @@ else
 
     private void OpenTimePlanner()
     {
+        if (!_isLiveMode) return;
         _isLiveMode = false;
-        _planDate = _now.ToString("yyyy-MM-dd");
-        _planTime = _now.ToString("HH:mm");
+        _now = EmmaTransitClient.NowBudapest();
+        _planDate = DateOnly.FromDateTime(_now.DateTime);
+        _planTime = new TimeOnly(_now.Hour, _now.Minute);
     }
 
-    private void OnDateChanged(ChangeEventArgs e) => _planDate = e.Value?.ToString() ?? _planDate;
-    private void OnTimeChanged(ChangeEventArgs e) => _planTime = e.Value?.ToString() ?? _planTime;
+    private async Task SetArriveByAsync(bool arriveBy)
+    {
+        _arriveBy = arriveBy;
+        await FetchRoutesAsync();
+    }
 
     private async Task ToggleGpsAsync()
     {

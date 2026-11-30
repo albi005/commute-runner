@@ -200,6 +200,37 @@ html, body {
     cursor: pointer;
 }
 
+.seg-toggle {
+    display: inline-flex;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 2px;
+}
+
+.seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.seg-btn.active {
+    background: var(--text);
+    color: var(--bg);
+}
+
+.route-date {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--accent);
+    margin-right: 8px;
+}
+
 /* Hero Run-O-Meter Card */
 .hero-card {
     border-radius: 18px;
